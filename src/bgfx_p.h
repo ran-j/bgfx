@@ -2126,6 +2126,7 @@ namespace bgfx
 				m_submitFlags = isIndex16() ? 0 : BGFX_SUBMIT_INTERNAL_INDEX32;
 			}
 
+            m_meshShader = nullptr;
 			m_startIndirect     = 0;
 			m_numIndirect       = UINT32_MAX;
 			m_numIndirectIndex  = 0;
@@ -2149,6 +2150,9 @@ namespace bgfx
 			return 0 == (m_submitFlags & BGFX_SUBMIT_INTERNAL_INDEX32);
 		}
 
+        const NativeMeshShader *m_meshShader;
+        IndexBufferHandle m_meshTopology;
+        uint32_t m_meshGroups;
 		Stream   m_stream[BGFX_CONFIG_MAX_VERTEX_STREAMS];
 		uint64_t m_stateFlags;
 		uint64_t m_stencil;
@@ -2713,6 +2717,7 @@ namespace bgfx
     struct NativePassPacket
     {
         NativePassCallback callback = nullptr;
+        FrameBufferHandle rasterTarget = BGFX_INVALID_HANDLE;
         alignas(16) uint8_t payload[kNativePassMaxPayload];
         NativeTextureBinding textures[kNativePassMaxTextures];
         uint8_t textureCount;

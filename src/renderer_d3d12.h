@@ -86,7 +86,10 @@ namespace bgfx { namespace d3d12
 			CBV,
 			CBF,
 			UAV,
-
+            MeshView,
+            MeshGeometry,
+            MeshSurface,
+            MeshInstances,
 			Count
 		};
 	};
@@ -469,6 +472,7 @@ namespace bgfx { namespace d3d12
 		struct CommandList
 		{
 			ID3D12GraphicsCommandList* m_commandList;
+            ID3D12GraphicsCommandList6 *meshCommands = nullptr;
 			ID3D12CommandAllocator* m_commandAllocator;
 			HANDLE m_event;
 		};

@@ -810,6 +810,8 @@ namespace bgfx { namespace d3d12
 
 	struct TextureD3D12;
 
+	#include "renderer_d3d12_mesh.inl"
+
 	struct RendererContextD3D12 : public RendererContextI
 	{
 		RendererContextD3D12()
@@ -1222,7 +1224,12 @@ namespace bgfx { namespace d3d12
 
 			for (D3D12_FEATURE_DATA_D3D12_OPTIONS7 options7; SUCCEEDED(m_device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS7, &options7, sizeof(options7) ) );)
 			{
-				BX_TRACE("D3D12 options 7:");
+				D3D12_FEATURE_DATA_SHADER_MODEL meshShaderModel = { D3D_SHADER_MODEL_6_5 };
+                if (options7.MeshShaderTier >= D3D12_MESH_SHADER_TIER_1 && SUCCEEDED(m_device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &meshShaderModel, sizeof(meshShaderModel))) && meshShaderModel.HighestShaderModel >= D3D_SHADER_MODEL_6_5)
+                {
+                    g_caps.supported |= BGFX_CAPS_MESH_SHADER;
+                }
+                BX_TRACE("D3D12 options 7:");
 				BX_TRACE("\tMeshShaderTier %d", options7.MeshShaderTier);
 				BX_TRACE("\tSamplerFeedbackTier %d", options7.SamplerFeedbackTier);
 				break;
@@ -1625,12 +1632,16 @@ namespace bgfx { namespace d3d12
 							},
 							.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL,
 						},
+                        { .ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {0, 1, 16}, .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL },
+                        { .ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {0, 1}, .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL },
+                        { .ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {1, 1}, .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL },
+                        { .ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {2, 1}, .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL },
 					};
 					static_assert(BX_COUNTOF(renderRootParameter) == RenderRp::Count, "");
 
 					const D3D12_ROOT_SIGNATURE_DESC renderRootSignatureDesc =
 					{
-						.NumParameters     = BX_COUNTOF(renderRootParameter),
+						.NumParameters     = (g_caps.supported & BGFX_CAPS_MESH_SHADER) ? uint32_t(RenderRp::Count) : uint32_t(RenderRp::MeshView),
 						.pParameters       = renderRootParameter,
 						.NumStaticSamplers = 0,
 						.pStaticSamplers   = NULL,
@@ -2005,6 +2016,14 @@ namespace bgfx { namespace d3d12
 				m_occlusionQuery.init();
 
 				{
+                    if (g_caps.supported & BGFX_CAPS_MESH_SHADER)
+                    {
+                        D3D12_INDIRECT_ARGUMENT_DESC argument{};
+                        argument.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH;
+                        const D3D12_COMMAND_SIGNATURE_DESC signature{12, 1, &argument, 0};
+                        DX_CHECK(m_device->CreateCommandSignature(&signature, nullptr, IID_PPV_ARGS(&m_meshDispatchSignature)));
+                    }
+
 					D3D12_INDIRECT_ARGUMENT_TYPE argType[] =
 					{
 						D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH,
@@ -2138,6 +2157,7 @@ namespace bgfx { namespace d3d12
 				DX_RELEASE(m_commandSignature[ii], 0);
 			}
 
+            DX_RELEASE(m_meshDispatchSignature, 0);
 			DX_RELEASE(m_computeRootSignature, 0);
 			DX_RELEASE(m_rootSignature, 0);
 			DX_RELEASE(m_msaaRt, 0);
@@ -3593,6 +3613,7 @@ namespace bgfx { namespace d3d12
 			, const VertexLayout** _layouts
 			, ProgramHandle _program
 			, uint8_t _numInstanceData
+            , const NativeMeshShader *meshShader = nullptr
 			)
 		{
 			ProgramD3D12& program = m_program[_program.idx];
@@ -3622,6 +3643,7 @@ namespace bgfx { namespace d3d12
 			const uint32_t rgba = !!(BGFX_STATE_BLEND_INDEPENDENT & _state) ? _rgba : 0;
 
 			if (NULL != m_lastPso
+			&&  m_lastPsoState.meshShader == meshShader
 			&&  m_lastPsoState.state           == _state
 			&&  m_lastPsoState.stencil         == _stencil
 			&&  m_lastPsoState.rgba            == rgba
@@ -3643,6 +3665,7 @@ namespace bgfx { namespace d3d12
 				}
 			}
 
+			m_lastPsoState.meshShader = meshShader;
 			m_lastPsoState.state           = _state;
 			m_lastPsoState.stencil         = _stencil;
 			m_lastPsoState.rgba            = rgba;
@@ -3700,6 +3723,10 @@ namespace bgfx { namespace d3d12
 			}
 
 			murmur.add(_numInstanceData);
+            if (meshShader)
+            {
+                murmur.add(meshShader);
+            }
 			const uint32_t hash = murmur.end();
 
 			ID3D12PipelineState* pso = m_pipelineStateCache.find(hash);
@@ -3797,6 +3824,14 @@ namespace bgfx { namespace d3d12
 			}
 
 			desc.SampleDesc = m_scd.sampleDesc;
+
+            if (meshShader)
+            {
+                pso = createMeshPipeline(m_device, desc, *meshShader);
+                m_pipelineStateCache.add(hash, pso);
+                m_lastPso = pso;
+                return pso;
+            }
 
 			uint32_t length = g_callback->cacheReadSize(hash);
 			const bool cached = length > 0;
@@ -4166,6 +4201,7 @@ namespace bgfx { namespace d3d12
 
 		ID3D12RootSignature*    m_rootSignature;
 		ID3D12RootSignature*    m_computeRootSignature;
+        ID3D12CommandSignature *m_meshDispatchSignature = nullptr;
 		ID3D12CommandSignature* m_commandSignature[3];
 
 		CommandQueueD3D12 m_cmd;
@@ -4195,6 +4231,7 @@ namespace bgfx { namespace d3d12
 
 		struct PsoState
 		{
+            const NativeMeshShader *meshShader;
 			uint64_t state;
 			uint64_t stencil;
 			uint32_t rgba;
@@ -4889,6 +4926,7 @@ namespace bgfx { namespace d3d12
 
 		for (uint32_t ii = 0; ii < kMaxCommandLists; ++ii)
 		{
+            DX_RELEASE_I(m_commandList[ii].meshCommands);
 			DX_RELEASE(m_commandList[ii].m_commandAllocator, 0);
 			DX_RELEASE(m_commandList[ii].m_commandList, 0);
 		}
@@ -5211,6 +5249,8 @@ namespace bgfx { namespace d3d12
 	{
 		if (isValid(_draw.m_indirectBuffer) )
 		{
+            flush(_commandList, true);
+
 			_commandList->SetGraphicsRootConstantBufferView(RenderRp::CBV, _cbv);
 			_commandList->SetGraphicsRootConstantBufferView(RenderRp::CBF, _cbf);
 
@@ -8090,6 +8130,24 @@ namespace bgfx { namespace d3d12
                             nativeContext.textures[textureIndex] = texture.m_ptr;
                         }
 
+                        if (isValid(nativePass.rasterTarget))
+                        {
+                            setFrameBuffer(nativePass.rasterTarget);
+                            nativeContext.readIndexBufferAddress = [](IndexBufferHandle handle) -> uint64_t
+                            {
+                                if (handle.idx >= BGFX_CONFIG_MAX_INDEX_BUFFERS)
+                                {
+                                    return 0;
+                                }
+                                BufferD3D12 &buffer = s_renderD3D12->m_indexBuffers[handle.idx];
+                                if (buffer.m_ptr == nullptr || (buffer.m_flags & BGFX_BUFFER_COMPUTE_READ) == 0)
+                                {
+                                    return 0;
+                                }
+                                buffer.setState(s_renderD3D12->m_commandList, D3D12_RESOURCE_STATE_GENERIC_READ);
+                                return buffer.m_gpuVA;
+                            };
+                        }
                         nativePass.callback(nativeContext, nativePass.payload);
 
                         D3D12_RESOURCE_BARRIER nativeBarrier = {};
@@ -8532,7 +8590,7 @@ namespace bgfx { namespace d3d12
 						, numStreams
 						, layouts
 						, key.m_program
-						, uint8_t(draw.m_instanceDataStride/16)
+						, uint8_t(draw.m_instanceDataStride/16), draw.m_meshShader
 						);
 
 					if (currentBindIdx != bindIdx
@@ -8772,7 +8830,44 @@ namespace bgfx { namespace d3d12
 						commitShaderConstants(key.m_program, gpuAddress);
 					}
 
-					uint32_t numIndices        = m_batch.draw(m_commandList, gpuAddress, gpuAddress + bx::strideAlign(m_program[currentProgram.idx].m_vsh->m_size, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT), draw);
+					const uint64_t fragmentConstants = gpuAddress + bx::strideAlign(m_program[currentProgram.idx].m_vsh->m_size, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
+                    uint32_t numIndices;
+                    if (draw.m_meshShader)
+                    {
+                        m_batch.flush(m_commandList, true);
+                        auto &topology = m_indexBuffers[draw.m_meshTopology.idx];
+                        auto &surface = m_vertexBuffers[draw.m_stream[1].m_handle.idx];
+                        auto &instances = m_vertexBuffers[draw.m_instanceDataBuffer.idx];
+                        topology.setState(m_commandList, D3D12_RESOURCE_STATE_GENERIC_READ);
+                        surface.setState(m_commandList, D3D12_RESOURCE_STATE_GENERIC_READ);
+                        instances.setState(m_commandList, D3D12_RESOURCE_STATE_GENERIC_READ);
+                        m_commandList->SetGraphicsRootConstantBufferView(RenderRp::CBF, fragmentConstants);
+                        m_commandList->SetGraphicsRoot32BitConstants(RenderRp::MeshView, 16, viewState.m_viewProj[view].un.val, 0);
+                        m_commandList->SetGraphicsRootShaderResourceView(RenderRp::MeshGeometry, topology.m_gpuVA);
+                        m_commandList->SetGraphicsRootShaderResourceView(RenderRp::MeshSurface, surface.m_gpuVA + uint64_t(draw.m_stream[1].m_startVertex) * layouts[1]->getStride());
+                        m_commandList->SetGraphicsRootShaderResourceView(RenderRp::MeshInstances, instances.m_gpuVA + draw.m_instanceDataOffset);
+
+                        if (isValid(draw.m_indirectBuffer))
+                        {
+                            auto &arguments = m_vertexBuffers[draw.m_indirectBuffer.idx];
+                            arguments.setState(m_commandList, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+                            m_commandList->ExecuteIndirect(m_meshDispatchSignature, 1, arguments.m_ptr, draw.m_startIndirect, nullptr, 0);
+                        }
+                        else
+                        {
+                            auto &list = m_cmd.m_commandList[m_cmd.m_control.m_current];
+                            if (!list.meshCommands)
+                            {
+                                DX_CHECK(m_commandList->QueryInterface(IID_PPV_ARGS(&list.meshCommands)));
+                            }
+                            list.meshCommands->DispatchMesh(draw.m_meshGroups, draw.m_numInstances, 1);
+                        }
+                        numIndices = draw.m_numIndices;
+                    }
+                    else
+                    {
+                        numIndices = m_batch.draw(m_commandList, gpuAddress, fragmentConstants, draw);
+                    }
 					uint32_t numPrimsSubmitted = numIndices / prim.m_div - prim.m_sub;
 					uint32_t numPrimsRendered  = numPrimsSubmitted*draw.m_numInstances;
 

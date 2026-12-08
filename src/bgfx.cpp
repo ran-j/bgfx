@@ -6083,6 +6083,30 @@ namespace bgfx
 		s_ctx->setViewName(_id, bx::StringView(_name, _len) );
 	}
 
+    void submitMesh(ViewId view, ProgramHandle material, const NativeMeshShader &shader, IndexBufferHandle topology, uint32_t groups, IndirectBufferHandle indirect, uint32_t indirectByteOffset)
+    {
+        BGFX_CHECK_API_THREAD();
+        auto &draw = s_ctx->m_encoder[0].m_draw;
+        BX_ASSERT((g_caps.supported & BGFX_CAPS_MESH_SHADER) && isValid(topology) && shader.bytecode && shader.size && groups > 0, "Invalid mesh dispatch");
+        draw.m_meshShader = &shader;
+        draw.m_meshTopology = topology;
+        draw.m_meshGroups = groups;
+        draw.m_indirectBuffer = indirect;
+        draw.m_startIndirect = indirectByteOffset;
+        s_ctx->m_encoder0->submit(view, material, 0, BGFX_DISCARD_ALL);
+    }
+
+    bool submitNativeRaster(ViewId view, FrameBufferHandle target, NativePassCallback callback, const void *payload, uint16_t payloadSize)
+    {
+        BGFX_CHECK_API_THREAD();
+        if (!isValid(target) || !s_ctx->m_frameBufferHandle.isValid(target.idx) || !submitNative(view, callback, payload, payloadSize))
+        {
+            return false;
+        }
+        s_ctx->m_submit->m_nativePasses[view].rasterTarget = target;
+        return true;
+    }
+
     bool submitNative(ViewId view, NativePassCallback callback, const void *payload, uint16_t payloadSize, const NativeTextureBinding *textures, uint8_t textureCount)
     {
         BGFX_CHECK_API_THREAD();
@@ -6116,6 +6140,7 @@ namespace bgfx
             }
         }
 
+        packet.rasterTarget = BGFX_INVALID_HANDLE;
         packet.callback = callback;
         s_ctx->m_submit->m_nativeViews[s_ctx->m_submit->m_numNativePasses++] = view;
         packet.textureCount = textureCount;

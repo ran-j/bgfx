@@ -23,4 +23,10 @@ Keep native resources, upload bytes and descriptor ranges alive and unchanged un
 
 bgfx restores its framebuffer, viewport, scissor, pipeline, root signatures and descriptor heaps for following ordinary rendering. The extension uses the existing graphics queue; it does not add async compute or a separate submission thread. Draw and compute callbacks must restore any additional D3D12 state they introduce outside these bindings, such as predication.
 
+For native D3D12 raster work, call `submitNativeRaster(view, framebuffer, callback, payload, payloadSize)`. It occupies the same one-callback slot as `submitNative`. The target attachments are bound before invoking the callback, before the view's ordinary clear and commands. Schedule a clear in an earlier view if the native draw needs it. Set the viewport and scissor within the callback. `context.readIndexBufferAddress(handle)` transitions a static compute-readable index buffer for shader reads and supplies its GPU address for this callback. Keep all submitted handles alive through submission. Query `BGFX_CAPS_MESH_SHADER` separately before recording mesh shader commands.
+
 PineBlack's `PineBlackNativePassTests` exercises a raster clear -> native DXR query -> raster draw -> readback sequence, reordered views, hit/miss distance, instance translation/masking, payload copying and one-frame callback lifetime in dedicated and main-thread modes. D3D11 and Vulkan cases check explicit rejection.
+
+## Material mesh dispatch on D3D12
+
+Use `submitMesh` after binding the ordinary fragment program inputs, framebuffer, stencil and render state. The shader descriptor and DXIL bytes must remain valid until shutdown. Root constants at b0/space1 hold the view-projection matrix. Raw SRVs t0, t1 and t2 in space1 expose the topology, vertex stream 1 and the instance range, respectively. Direct dispatch uses (groups, instances, 1). An optional indirect buffer and aligned byte offset point to three uint32 dispatch dimensions. The caller selects only supported hardware and enforces D3D12 dispatch limits.
