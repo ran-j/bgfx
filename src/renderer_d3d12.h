@@ -449,7 +449,7 @@ namespace bgfx { namespace d3d12
 		static constexpr uint32_t kMaxCommandLists = 256;
 
 		CommandQueueD3D12()
-			: m_currentFence(0)
+			: m_currentFence(1)
 			, m_completedFence(0)
 			, m_control(BX_COUNTOF(m_commandList) )
 			, m_externalQueue(false)
@@ -464,7 +464,7 @@ namespace bgfx { namespace d3d12
 		void finish(uint64_t _waitFence = UINT64_MAX, bool _finishAll = false);
 		bool tryFinish(uint64_t _waitFence);
 		void release(ID3D12Resource* _ptr);
-		bool consume(uint32_t _ms = UINT32_MAX);
+		bool consume(bool waitForCompletion = true);
 
 		void addExternal(TextureHandle _handle);
 		void removeExternal(TextureHandle _handle);
@@ -474,7 +474,8 @@ namespace bgfx { namespace d3d12
 			ID3D12GraphicsCommandList* m_commandList;
             ID3D12GraphicsCommandList6 *meshCommands = nullptr;
 			ID3D12CommandAllocator* m_commandAllocator;
-			HANDLE m_event;
+			uint64_t submittedFence;
+            bool hasPipelineStats = false;
 		};
 
 		struct PipelineStats
@@ -531,6 +532,7 @@ namespace bgfx { namespace d3d12
 		ID3D12QueryHeap* m_pipelineStatsQueryHeap;
 		D3D12_QUERY_DATA_PIPELINE_STATISTICS* m_pipelineStats;
 		PipelineStats m_pipelineStatsSum;
+        bool collectPipelineStats = false;
 	};
 
 	struct BatchD3D12

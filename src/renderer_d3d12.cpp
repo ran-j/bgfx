@@ -746,10 +746,6 @@ namespace bgfx { namespace d3d12
 	static PFN_D3D12_GET_DEBUG_INTERFACE          D3D12GetDebugInterface;
 	static PFN_D3D12_SERIALIZE_ROOT_SIGNATURE     D3D12SerializeRootSignature;
 
-#	if !BX_PLATFORM_LINUX
-	typedef HANDLE  (WINAPI* PFN_CREATE_EVENT_EX_A)(LPSECURITY_ATTRIBUTES _attrs, LPCSTR _name, DWORD _flags, DWORD _access);
-	static PFN_CREATE_EVENT_EX_A CreateEventExA;
-#	endif // !BX_PLATFORM_LINUX
 #endif // USE_D3D12_DYNAMIC_LIB
 
 	inline D3D12_CPU_DESCRIPTOR_HANDLE getCPUHandleHeapStart(ID3D12DescriptorHeap* _heap)
@@ -848,7 +844,6 @@ namespace bgfx { namespace d3d12
 				enum Enum
 				{
 					Default,
-					LoadedKernel32,
 					LoadedD3D12,
 					LoadedDXGI,
 					CreatedDXGIFactory,
@@ -894,23 +889,6 @@ namespace bgfx { namespace d3d12
 
 #if USE_D3D12_DYNAMIC_LIB
 
-#	if !BX_PLATFORM_LINUX
-			m_kernel32Dll = bx::dlopen("kernel32.dll");
-			if (NULL == m_kernel32Dll)
-			{
-				BX_TRACE("Init error: Failed to load kernel32.dll.");
-				goto error;
-			}
-
-			CreateEventExA = (PFN_CREATE_EVENT_EX_A)bx::dlsym(m_kernel32Dll, "CreateEventExA");
-			if (NULL == CreateEventExA)
-			{
-				BX_TRACE("Init error: Function CreateEventExA not found.");
-				goto error;
-			}
-
-			errorState = ErrorState::LoadedKernel32;
-#	endif // !BX_PLATFORM_LINUX
 
 			m_nvapi.init();
 
@@ -2080,10 +2058,6 @@ namespace bgfx { namespace d3d12
 				bx::dlclose(m_d3d12Dll);
 				[[fallthrough]];
 
-			case ErrorState::LoadedKernel32:
-				bx::dlclose(m_kernel32Dll);
-				[[fallthrough]];
-
 #endif // USE_D3D12_DYNAMIC_LIB
 			case ErrorState::Default:
 			default:
@@ -2180,7 +2154,6 @@ namespace bgfx { namespace d3d12
 
 #if USE_D3D12_DYNAMIC_LIB
 			bx::dlclose(m_d3d12Dll);
-			bx::dlclose(m_kernel32Dll);
 #endif // USE_D3D12_DYNAMIC_LIB
 		}
 
@@ -4156,7 +4129,6 @@ namespace bgfx { namespace d3d12
 
 		NvApi m_nvapi;
 
-		void* m_kernel32Dll;
 		void* m_d3d12Dll;
 		void* m_renderDocDll;
 		void* m_winPixEvent;
@@ -4866,7 +4838,7 @@ namespace bgfx { namespace d3d12
 		}
 
 		m_completedFence = 0;
-		m_currentFence   = 0;
+		m_currentFence   = 1;
 		DX_CHECK(_device->CreateFence(
 			  0
 			, D3D12_FENCE_FLAG_NONE
@@ -4956,11 +4928,11 @@ namespace bgfx { namespace d3d12
 		CommandList& commandList = m_commandList[m_control.m_current];
 		DX_CHECK(commandList.m_commandAllocator->Reset() );
 		DX_CHECK(commandList.m_commandList->Reset(commandList.m_commandAllocator, NULL) );
-		commandList.m_commandList->BeginQuery(
-			  m_pipelineStatsQueryHeap
-			, D3D12_QUERY_TYPE_PIPELINE_STATISTICS
-			, m_control.m_current
-			);
+        commandList.hasPipelineStats = collectPipelineStats;
+        if (commandList.hasPipelineStats)
+        {
+            commandList.m_commandList->BeginQuery(m_pipelineStatsQueryHeap, D3D12_QUERY_TYPE_PIPELINE_STATISTICS, m_control.m_current);
+        }
 		return commandList.m_commandList;
 	}
 
@@ -4974,33 +4946,20 @@ namespace bgfx { namespace d3d12
 			s_renderD3D12->m_textures[th.idx].setState(commandList.m_commandList, D3D12_RESOURCE_STATE_COMMON);
 		}
 
-		commandList.m_commandList->EndQuery(
-			  m_pipelineStatsQueryHeap
-			, D3D12_QUERY_TYPE_PIPELINE_STATISTICS
-			, currentIdx
-			);
-		commandList.m_commandList->ResolveQueryData(
-			  m_pipelineStatsQueryHeap
-			, D3D12_QUERY_TYPE_PIPELINE_STATISTICS
-			, currentIdx
-			, 1
-			, m_pipelineStatsReadBack
-			, currentIdx*sizeof(D3D12_QUERY_DATA_PIPELINE_STATISTICS)
-			);
+        if (commandList.hasPipelineStats)
+        {
+            commandList.m_commandList->EndQuery(m_pipelineStatsQueryHeap, D3D12_QUERY_TYPE_PIPELINE_STATISTICS, currentIdx);
+            commandList.m_commandList->ResolveQueryData(m_pipelineStatsQueryHeap, D3D12_QUERY_TYPE_PIPELINE_STATISTICS, currentIdx, 1, m_pipelineStatsReadBack, currentIdx * sizeof(D3D12_QUERY_DATA_PIPELINE_STATISTICS));
+        }
 
 		DX_CHECK(commandList.m_commandList->Close() );
 
 		ID3D12CommandList* commandLists[] = { commandList.m_commandList };
 		m_commandQueue->ExecuteCommandLists(BX_COUNTOF(commandLists), commandLists);
 
-#if BX_PLATFORM_LINUX
-		commandList.m_event = NULL;
-#else
-		commandList.m_event = CreateEventExA(NULL, NULL, 0, EVENT_ALL_ACCESS);
-#endif // BX_PLATFORM_LINUX
-		const uint64_t fence = m_currentFence++;
-		m_commandQueue->Signal(m_fence, fence);
-		m_fence->SetEventOnCompletion(fence, commandList.m_event);
+        const uint64_t fence = m_currentFence++;
+        commandList.submittedFence = fence;
+        DX_CHECK(m_commandQueue->Signal(m_fence, fence));
 
 		m_control.commit(1);
 
@@ -5027,7 +4986,7 @@ namespace bgfx { namespace d3d12
 	{
 		if (0 < m_control.getNumUsed() )
 		{
-			if (consume(0)
+			if (consume(false)
 			&& _waitFence <= m_completedFence)
 			{
 				return true;
@@ -5042,38 +5001,38 @@ namespace bgfx { namespace d3d12
 		m_release[m_control.m_current].push_back(_ptr);
 	}
 
-	bool CommandQueueD3D12::consume(uint32_t _ms)
-	{
-		CommandList& commandList = m_commandList[m_control.m_read];
-#if BX_PLATFORM_LINUX
-		BX_UNUSED(commandList, _ms);
-#else
-		if (WAIT_OBJECT_0 == WaitForSingleObject(commandList.m_event, _ms) )
-		{
-			CloseHandle(commandList.m_event);
-			commandList.m_event = NULL;
-			m_completedFence = m_fence->GetCompletedValue();
-			BX_WARN(UINT64_MAX != m_completedFence, "D3D12: Device lost.");
+    bool CommandQueueD3D12::consume(bool waitForCompletion)
+    {
+        CommandList &commandList = m_commandList[m_control.m_read];
+        if (m_completedFence < commandList.submittedFence)
+        {
+            m_completedFence = m_fence->GetCompletedValue();
+            if (m_completedFence < commandList.submittedFence)
+            {
+                if (!waitForCompletion)
+                {
+                    return false;
+                }
+                DX_CHECK(m_fence->SetEventOnCompletion(commandList.submittedFence, nullptr));
+                m_completedFence = m_fence->GetCompletedValue();
+            }
+            BX_WARN(UINT64_MAX != m_completedFence, "D3D12: Device lost.");
+        }
 
-			m_commandQueue->Wait(m_fence, m_completedFence);
+        ResourceArray &resources = m_release[m_control.m_read];
+        for (ID3D12Resource *resource : resources)
+        {
+            DX_RELEASE(resource, 0);
+        }
+        resources.clear();
 
-			ResourceArray& ra = m_release[m_control.m_read];
-			for (ResourceArray::iterator it = ra.begin(), itEnd = ra.end(); it != itEnd; ++it)
-			{
-				DX_RELEASE(*it, 0);
-			}
-			ra.clear();
-
-			m_pipelineStatsSum.add(m_pipelineStats[m_control.m_read]);
-
-			m_control.consume(1);
-
-			return true;
-		}
-#endif // !BX_PLATFORM_LINUX
-
-		return false;
-	}
+        if (commandList.hasPipelineStats)
+        {
+            m_pipelineStatsSum.add(m_pipelineStats[m_control.m_read]);
+        }
+        m_control.consume(1);
+        return true;
+    }
 
 	void CommandQueueD3D12::addExternal(TextureHandle _handle)
 	{
@@ -7583,7 +7542,7 @@ namespace bgfx { namespace d3d12
 
 		Query& query = m_query[_idx];
 		query.m_ready = true;
-		query.m_fence = s_renderD3D12->m_cmd.m_currentFence - 1;
+		query.m_fence = s_renderD3D12->m_cmd.m_currentFence;
 		uint32_t offset = _idx * 2;
 
 		commandList->EndQuery(m_queryHeap
@@ -7910,6 +7869,7 @@ namespace bgfx { namespace d3d12
 	void RendererContextD3D12::submit(Frame* _render, const ClearQuad& /*_clearQuad*/, const MipGen& _mipGen, TextVideoMemBlitter& _textVideoMemBlitter)
 	{
 		m_mipGen = &_mipGen;
+        m_cmd.collectPipelineStats = (_render->m_debug & (BGFX_DEBUG_STATS | BGFX_DEBUG_IFH)) != 0;
 		if (m_lost
 		||  updateResolution(_render->m_resolution) )
 		{
