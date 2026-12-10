@@ -4968,6 +4968,11 @@ namespace bgfx { namespace d3d12
 
 	void CommandQueueD3D12::finish(uint64_t _waitFence, bool _finishAll)
 	{
+        if (!_finishAll && _waitFence <= m_completedFence)
+        {
+            return;
+        }
+
 		while (0 < m_control.getNumUsed() )
 		{
 			consume();
@@ -4984,6 +4989,11 @@ namespace bgfx { namespace d3d12
 
 	bool CommandQueueD3D12::tryFinish(uint64_t _waitFence)
 	{
+        if (_waitFence <= m_completedFence)
+        {
+            return true;
+        }
+
 		if (0 < m_control.getNumUsed() )
 		{
 			if (consume(false)
