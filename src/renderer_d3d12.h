@@ -165,12 +165,6 @@ namespace bgfx { namespace d3d12
 		bool m_overflow;
 	};
 
-	struct ChunkedScratchBufferOffset
-	{
-		D3D12_GPU_VIRTUAL_ADDRESS buffer;
-		uint32_t offsets[2];
-	};
-
 	struct ChunkD3D12
 	{
 		D3D12_GPU_VIRTUAL_ADDRESS buffer;
@@ -178,15 +172,20 @@ namespace bgfx { namespace d3d12
 		uint8_t* data;
 	};
 
-	struct ChunkedScratchBufferD3D12 : ChunkedScratchBufferT<ChunkedScratchBufferD3D12, D3D12_GPU_VIRTUAL_ADDRESS, ChunkD3D12>
-	{
-		void createUniform(uint32_t _chunkSize, uint32_t _numChunks);
+    class ChunkedScratchBufferD3D12
+    {
+    public:
+        void begin(uint32_t frameSlot);
+        void destroy();
+        D3D12_GPU_VIRTUAL_ADDRESS write(const void *vertexConstants, uint32_t vertexSize, const void *fragmentConstants, uint32_t fragmentSize);
 
-		void createChunk(ChunkD3D12& _chunk);
-		void destroyChunk(ChunkD3D12& _chunk);
-		void flushChunk(ChunkD3D12& _chunk, uint32_t _size);
-		uint32_t currentFrameInFlight() const;
-	};
+    private:
+        static constexpr uint32_t ChunkSize = 2u << 20;
+        stl::vector<ChunkD3D12> m_chunks[BGFX_CONFIG_MAX_BACK_BUFFERS];
+        uint32_t m_frameSlot = 0;
+        uint32_t m_chunkIndex = 0;
+        uint32_t m_offset = 0;
+    };
 
 	class DescriptorAllocatorD3D12
 	{

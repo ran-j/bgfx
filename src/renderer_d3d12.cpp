@@ -1526,10 +1526,6 @@ namespace bgfx { namespace d3d12
 						);
 				}
 
-				m_uniformScratchBuffer.createUniform(2<<20
-					, bx::clamp<uint32_t>(m_scd.bufferCount, 2, BGFX_CONFIG_MAX_BACK_BUFFERS)
-					);
-
 				m_samplerAllocator.create(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER
 					, 2048
 					, BGFX_CONFIG_MAX_TEXTURE_SAMPLERS
@@ -3136,10 +3132,7 @@ namespace bgfx { namespace d3d12
 			const uint32_t vsSize = program.m_vsh->m_size;
 			const uint32_t fsSize = NULL != program.m_fsh ? program.m_fsh->m_size : 0;
 
-			ChunkedScratchBufferOffset sbo;
-			m_uniformScratchBuffer.write(sbo, m_vsScratch, vsSize, m_fsScratch, fsSize);
-
-			_gpuAddress = sbo.buffer + sbo.offsets[0];
+			_gpuAddress = m_uniformScratchBuffer.write(m_vsScratch, vsSize, m_fsScratch, fsSize);
 		}
 
 		D3D12_CPU_DESCRIPTOR_HANDLE getRtv(FrameBufferHandle _fbh)
@@ -4639,40 +4632,55 @@ namespace bgfx { namespace d3d12
 		allocUav(_gpuHandle, _buffer.m_ptr, _buffer.m_uavd);
 	}
 
-	void ChunkedScratchBufferD3D12::createUniform(uint32_t _chunkSize, uint32_t _numChunks)
-	{
-		create(_chunkSize, _numChunks, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
-	}
+    void ChunkedScratchBufferD3D12::begin(uint32_t frameSlot)
+    {
+        m_frameSlot = frameSlot;
+        m_chunkIndex = 0;
+        m_offset = 0;
+    }
 
-	void ChunkedScratchBufferD3D12::createChunk(ChunkD3D12& _chunk)
-	{
-		ID3D12Device* device = s_renderD3D12->m_device;
+    D3D12_GPU_VIRTUAL_ADDRESS ChunkedScratchBufferD3D12::write(const void *vertexConstants, uint32_t vertexSize, const void *fragmentConstants, uint32_t fragmentSize)
+    {
+        const uint32_t fragmentOffset = bx::strideAlign(vertexSize, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
+        const uint32_t byteCount = fragmentOffset + bx::strideAlign(fragmentSize, D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT);
+        BX_ASSERT(byteCount <= ChunkSize, "Uniform allocation exceeds the upload chunk.");
+        if (m_offset + byteCount > ChunkSize || m_offset == ChunkSize)
+        {
+            ++m_chunkIndex;
+            m_offset = 0;
+        }
 
-		_chunk.upload = createCommittedResource(device, HeapProperty::Upload, m_chunkSize);
-		_chunk.buffer = _chunk.upload->GetGPUVirtualAddress();
+        auto &chunks = m_chunks[m_frameSlot];
+        if (m_chunkIndex == chunks.size())
+        {
+            ChunkD3D12 chunk;
+            chunk.upload = createCommittedResource(s_renderD3D12->m_device, HeapProperty::Upload, ChunkSize);
+            chunk.buffer = chunk.upload->GetGPUVirtualAddress();
+            D3D12_RANGE readRange = {0, 0};
+            DX_CHECK(chunk.upload->Map(0, &readRange, (void**)&chunk.data));
+            chunks.push_back(chunk);
+        }
 
-		D3D12_RANGE readRange = { 0, 0 };
-		_chunk.upload->Map(0, &readRange, (void**)&_chunk.data);
-	}
+        const ChunkD3D12 &chunk = chunks[m_chunkIndex];
+        const D3D12_GPU_VIRTUAL_ADDRESS address = chunk.buffer + m_offset;
+        bx::memCopy(chunk.data + m_offset, vertexConstants, vertexSize);
+        bx::memCopy(chunk.data + m_offset + fragmentOffset, fragmentConstants, fragmentSize);
+        m_offset += byteCount;
+        return address;
+    }
 
-	void ChunkedScratchBufferD3D12::destroyChunk(ChunkD3D12& _chunk)
-	{
-		D3D12_RANGE writeRange = { 0, 0 };
-		_chunk.upload->Unmap(0, &writeRange);
-
-		DX_RELEASE(_chunk.upload, 0);
-	}
-
-	void ChunkedScratchBufferD3D12::flushChunk(ChunkD3D12& _chunk, uint32_t _size)
-	{
-		// Upload heap is CPU-coherent and persistently mapped; nothing to flush.
-		BX_UNUSED(_chunk, _size);
-	}
-
-	uint32_t ChunkedScratchBufferD3D12::currentFrameInFlight() const
-	{
-		return s_renderD3D12->m_backBufferColorIdx;
-	}
+    void ChunkedScratchBufferD3D12::destroy()
+    {
+        for (auto &chunks : m_chunks)
+        {
+            for (ChunkD3D12 &chunk : chunks)
+            {
+                chunk.upload->Unmap(0, NULL);
+                DX_RELEASE(chunk.upload, 0);
+            }
+            chunks.clear();
+        }
+    }
 
 	void DescriptorAllocatorD3D12::create(D3D12_DESCRIPTOR_HEAP_TYPE _type, uint16_t _maxDescriptors, uint16_t _numDescriptorsPerBlock)
 	{
@@ -7992,7 +8000,7 @@ namespace bgfx { namespace d3d12
 		m_cmd.finish(m_backBufferColorFence[m_backBufferColorIdx]);
 		scratchBuffer.reset(gpuHandle);
 
-		m_uniformScratchBuffer.begin();
+		m_uniformScratchBuffer.begin(m_backBufferColorIdx);
 
 		D3D12_GPU_VIRTUAL_ADDRESS gpuAddress = UINT64_C(0);
 
@@ -9184,7 +9192,6 @@ namespace bgfx { namespace d3d12
 		}
 #endif // BX_PLATFORM_WINDOWS
 
-		m_uniformScratchBuffer.end();
 
 		m_backBufferColorFence[m_backBufferColorIdx] = kick();
 		m_cmd.m_pipelineStatsSum.reset();
