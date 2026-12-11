@@ -1009,33 +1009,25 @@ namespace bgfx { namespace d3d12
 					}
 				}
 
-				D3D_FEATURE_LEVEL featureLevel[] =
-				{
-					D3D_FEATURE_LEVEL_12_2,
-					D3D_FEATURE_LEVEL_12_1,
-					D3D_FEATURE_LEVEL_12_0,
-					D3D_FEATURE_LEVEL_11_1,
-					D3D_FEATURE_LEVEL_11_0,
-				};
-
-				hr = E_FAIL;
-				for (uint32_t ii = 0; ii < BX_COUNTOF(featureLevel) && FAILED(hr); ++ii)
-				{
-					hr = D3D12CreateDevice(
+				m_featureLevel = D3D_FEATURE_LEVEL_11_0;
+				hr = D3D12CreateDevice(
 #if BX_PLATFORM_LINUX
-							NULL
+						NULL
 #else
-							m_dxgi.m_adapter
+						m_dxgi.m_adapter
 #endif // BX_PLATFORM_LINUX
-							, featureLevel[ii]
-							, IID_ID3D12Device
-							, (void**)&m_device
-							);
-					BX_WARN(FAILED(hr), "Direct3D12 device feature level %d.%d."
-						, (featureLevel[ii] >> 12) & 0xf
-						, (featureLevel[ii] >>  8) & 0xf
+						, m_featureLevel
+						, IID_ID3D12Device
+						, (void**)&m_device
 						);
-					m_featureLevel = featureLevel[ii];
+				if (SUCCEEDED(hr) )
+				{
+					const D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_12_2, D3D_FEATURE_LEVEL_12_1, D3D_FEATURE_LEVEL_12_0, D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0 };
+					D3D12_FEATURE_DATA_FEATURE_LEVELS support = { BX_COUNTOF(levels), levels, m_featureLevel };
+					if (SUCCEEDED(m_device->CheckFeatureSupport(D3D12_FEATURE_FEATURE_LEVELS, &support, sizeof(support))) )
+					{
+						m_featureLevel = support.MaxSupportedFeatureLevel;
+					}
 				}
 #else
 				// Reference(s):
