@@ -431,8 +431,8 @@ namespace bgfx
 	void Dxgi::shutdown()
 	{
 		DX_RELEASE(m_output,  0);
-		DX_RELEASE(m_adapter, 0);
-		DX_RELEASE(m_factory, 0);
+		DX_RELEASE_W(m_adapter, 0);
+		DX_RELEASE_W(m_factory, 0);
 
 		bx::dlclose(m_dxgiDebugDll);
 		m_dxgiDebugDll = NULL;
